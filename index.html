@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="zh-Hant">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Iron Range - 3D FPS Prototype</title>
+    <link rel="stylesheet" href="style.css" />
+    <script type="importmap">
+      {
+        "imports": {
+          "three": "https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.js",
+          "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/"
+        }
+      }
+    </script>
+  </head>
+  <body>
+    <div id="game"></div>
+
+    <div id="crosshair" aria-hidden="true">
+      <span></span><span></span><span></span><span></span>
+    </div>
+
+    <div id="hud">
+      <div class="hud-panel"><small>AMMO</small><strong><span id="ammo">30</span><b>/ 90</b></strong></div>
+      <div class="hud-center">
+        <div id="status">點擊進入戰場</div>
+        <div id="score">SCORE 000000</div>
+      </div>
+      <div class="hud-panel right"><small>HEALTH</small><strong id="health">100</strong></div>
+    </div>
+
+    <div id="start-screen" class="overlay">
+      <div class="mission-card">
+        <p class="eyebrow">TACTICAL MAP // DUST-LINE 01</p>
+        <h1>IRON <span>RANGE</span></h1>
+        <p class="brief">穿越中路、控制A區與B區，清除訓練場內的所有敵人。</p>
+        <button id="start-button">進入戰場</button>
+        <div class="controls">
+          <span><b>WASD</b> 移動</span>
+          <span><b>MOUSE</b> 瞄準</span>
+          <span><b>LMB</b> 射擊</span>
+          <span><b>R</b> 裝填</span>
+          <span><b>SHIFT</b> 衝刺</span>
+        </div>
+      </div>
+    </div>
+
+    <div id="end-screen" class="overlay hidden">
+      <div class="mission-card">
+        <p class="eyebrow" id="end-eyebrow">MISSION STATUS</p>
+        <h1 id="end-title">任務完成</h1>
+        <p class="brief" id="end-score">SCORE 000000</p>
+        <button id="restart-button">再次挑戰</button>
+      </div>
+    </div>
+
+    <script type="module" src="game.js"></script>
+  </body>
+</html>

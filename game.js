@@ -1,0 +1,512 @@
+import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+
+const gameHost = document.getElementById("game");
+const startScreen = document.getElementById("start-screen");
+const endScreen = document.getElementById("end-screen");
+const startButton = document.getElementById("start-button");
+const restartButton = document.getElementById("restart-button");
+const ammoLabel = document.getElementById("ammo");
+const healthLabel = document.getElementById("health");
+const statusLabel = document.getElementById("status");
+const scoreLabel = document.getElementById("score");
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x9da49a);
+scene.fog = new THREE.Fog(0x8f9689, 24, 62);
+
+const camera = new THREE.PerspectiveCamera(72, innerWidth / innerHeight, 0.1, 120);
+camera.position.set(0, 1.7, 17);
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+gameHost.appendChild(renderer.domElement);
+
+scene.add(new THREE.HemisphereLight(0xe7eadc, 0x30342f, 1.9));
+const sun = new THREE.DirectionalLight(0xfff4d6, 2.2);
+sun.position.set(-12, 24, 10);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+sun.shadow.camera.left = -30;
+sun.shadow.camera.right = 30;
+sun.shadow.camera.top = 30;
+sun.shadow.camera.bottom = -30;
+scene.add(sun);
+
+const world = new THREE.Group();
+scene.add(world);
+const obstacles = [];
+const enemies = [];
+const keys = {};
+let yaw = 0;
+let pitch = 0;
+let health = 100;
+let ammo = 30;
+let reserve = 90;
+let score = 0;
+let playing = false;
+let reloading = false;
+let lastShot = 0;
+let lastEnemyShot = 0;
+let audioContext = null;
+
+const mat = {
+  concrete: new THREE.MeshStandardMaterial({ color: 0x777b72, roughness: 0.92 }),
+  concreteDark: new THREE.MeshStandardMaterial({ color: 0x545950, roughness: 0.9 }),
+  sand: new THREE.MeshStandardMaterial({ color: 0x989180, roughness: 1 }),
+  metal: new THREE.MeshStandardMaterial({ color: 0x353932, roughness: 0.55, metalness: 0.35 }),
+  green: new THREE.MeshStandardMaterial({ color: 0x4a5142, roughness: 0.8 }),
+  cream: new THREE.MeshStandardMaterial({ color: 0xb3aa90, roughness: 0.95 }),
+  wood: new THREE.MeshStandardMaterial({ color: 0x8a7458, roughness: 0.82 }),
+  blue: new THREE.MeshStandardMaterial({ color: 0x617786, roughness: 0.72 }),
+  red: new THREE.MeshStandardMaterial({ color: 0x8a5b4d, roughness: 0.72 }),
+  enemy: new THREE.MeshStandardMaterial({ color: 0x585b50, roughness: 0.75 }),
+  visor: new THREE.MeshStandardMaterial({ color: 0x1a211d, roughness: 0.25, metalness: 0.5 }),
+};
+
+const assetRoot = "./assets/kenney_city-kit-industrial_2.0/Models/GLB format/";
+const modelLoader = new GLTFLoader();
+const loadedModels = new Map();
+
+async function loadIndustrialModel(name) {
+  if (loadedModels.has(name)) return loadedModels.get(name).clone(true);
+  const gltf = await modelLoader.loadAsync(`${assetRoot}${name}.glb`);
+  const root = gltf.scene;
+  root.traverse((child) => {
+    if (!child.isMesh) return;
+    child.castShadow = true;
+    child.receiveShadow = true;
+  });
+  loadedModels.set(name, root);
+  return root.clone(true);
+}
+
+async function addIndustrialModel(name, x, z, targetWidth, targetHeight, targetDepth, rotationY = 0) {
+  const model = await loadIndustrialModel(name);
+  model.updateMatrixWorld(true);
+  const bounds = new THREE.Box3().setFromObject(model);
+  const size = bounds.getSize(new THREE.Vector3());
+  const scale = new THREE.Vector3(
+    targetWidth / Math.max(size.x, 0.001),
+    targetHeight / Math.max(size.y, 0.001),
+    targetDepth / Math.max(size.z, 0.001)
+  );
+  model.scale.copy(scale);
+  model.rotation.y = rotationY;
+  model.position.set(x, 0, z);
+  world.add(model);
+
+  const collider = new THREE.Mesh(
+    new THREE.BoxGeometry(targetWidth, targetHeight, targetDepth),
+    new THREE.MeshBasicMaterial({ visible: false })
+  );
+  collider.visible = false;
+  collider.position.set(x, targetHeight / 2, z);
+  collider.rotation.y = rotationY;
+  world.add(collider);
+  obstacles.push(collider);
+  return model;
+}
+
+function box(w, h, d, material, x, y, z, collidable = true) {
+  const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), material);
+  mesh.position.set(x, y, z);
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
+  world.add(mesh);
+  if (collidable) obstacles.push(mesh);
+  return mesh;
+}
+
+function createWorld() {
+  const floor = new THREE.Mesh(new THREE.PlaneGeometry(50, 50), mat.sand);
+  floor.rotation.x = -Math.PI / 2;
+  floor.receiveShadow = true;
+  world.add(floor);
+
+  // Kenney City Kit Industrial props
+  addIndustrialModel("building-d", -21.5, 21.5, 6, 4.5, 6, 0);
+  addIndustrialModel("building-f", 21.5, 21.5, 6, 5, 6, Math.PI);
+  addIndustrialModel("building-k", -21.5, -21.5, 6, 4, 6, 0);
+  addIndustrialModel("building-l", 21.5, -21.5, 6, 4.8, 6, Math.PI);
+
+  addIndustrialModel("shipping-container-a", -18, -14, 5.2, 2.4, 2.6, Math.PI / 2);
+  addIndustrialModel("shipping-container-b", -21.5, -12.5, 5.2, 2.4, 2.6, 0);
+  addIndustrialModel("shipping-container-c", 18, 14, 5.2, 2.4, 2.6, Math.PI / 2);
+  addIndustrialModel("shipping-container-a", 21.5, 12.5, 5.2, 2.4, 2.6, 0);
+
+  addIndustrialModel("detail-tank-large", -13.5, -20, 3.2, 4.5, 3.2, 0);
+  addIndustrialModel("water-tower", 13.5, 20, 3.8, 6.5, 3.8, 0);
+  addIndustrialModel("chimney-medium", -21.5, 5, 1.8, 5.5, 1.8, 0);
+  addIndustrialModel("chimney-small", 21.5, -5, 1.6, 4.2, 1.6, 0);
+
+  // Outer perimeter
+  box(50, 4, 1, mat.cream, 0, 2, -25);
+  box(50, 4, 1, mat.cream, 0, 2, 25);
+  box(1, 4, 50, mat.cream, -25, 2, 0);
+  box(1, 4, 50, mat.cream, 25, 2, 0);
+
+  // Mid lane: a long lane with a low crossover and angled cover.
+  box(1.4, 3.4, 15, mat.concreteDark, -7.5, 1.7, 1);
+  box(1.4, 3.4, 15, mat.concreteDark, 7.5, 1.7, 1);
+  box(7, 1.15, 2.2, mat.wood, 0, 0.575, 7);
+  box(7, 1.15, 2.2, mat.wood, 0, 0.575, -7);
+  box(2.2, 2.8, 7, mat.concreteDark, 0, 1.4, 0);
+
+  // A bomb site: open platform, wall cover and two stacked crate positions.
+  box(15, 3.2, 1.2, mat.cream, -17.5, 1.6, -11);
+  box(1.2, 3.2, 12, mat.cream, -10, 1.6, -17);
+  box(4.2, 2.2, 4.2, mat.wood, -17.5, 1.1, -17);
+  box(4.2, 2.2, 4.2, mat.wood, -21.2, 1.1, -12.8);
+  box(3.2, 3.6, 3.2, mat.blue, -13.5, 1.8, -20);
+  box(3.2, 1.8, 3.2, mat.metal, -13.5, 4.5, -20);
+
+  // B bomb site: narrower entry, double doorway and defensive crates.
+  box(14, 3.2, 1.2, mat.cream, 17.5, 1.6, 11);
+  box(1.2, 3.2, 13, mat.cream, 10, 1.6, 17);
+  box(4.2, 2.2, 4.2, mat.wood, 17.5, 1.1, 17);
+  box(4.2, 2.2, 4.2, mat.red, 21.2, 1.1, 12.8);
+  box(3.2, 3.6, 3.2, mat.metal, 13.5, 1.8, 20);
+  box(3.2, 1.8, 3.2, mat.wood, 13.5, 4.5, 20);
+
+  // Spawn-side cover and extra routes.
+  box(9, 2.3, 1.2, mat.concreteDark, -19.5, 1.15, 20);
+  box(1.2, 2.3, 7, mat.concreteDark, -15, 1.15, 16);
+  box(9, 2.3, 1.2, mat.concreteDark, 19.5, 1.15, -20);
+  box(1.2, 2.3, 7, mat.concreteDark, 15, 1.15, -16);
+
+  // Tactical crate clusters
+  for (const [x, z, matType] of [
+    [-20, 8, mat.wood], [-21.5, 5, mat.wood], [-18, -3, mat.blue],
+    [20, -8, mat.wood], [21.5, -5, mat.wood], [18, 3, mat.red],
+  ]) box(2.8, 1.8, 2.8, matType, x, 0.9, z);
+
+  // Flat site markings
+  const siteA = new THREE.Mesh(
+    new THREE.RingGeometry(2.3, 2.5, 32),
+    new THREE.MeshBasicMaterial({ color: 0xc1b55f, side: THREE.DoubleSide })
+  );
+  siteA.rotation.x = -Math.PI / 2;
+  siteA.position.set(-17.5, 0.018, -17);
+  world.add(siteA);
+
+  const siteB = new THREE.Mesh(
+    new THREE.RingGeometry(2.3, 2.5, 32),
+    new THREE.MeshBasicMaterial({ color: 0x9fae73, side: THREE.DoubleSide })
+  );
+  siteB.rotation.x = -Math.PI / 2;
+  siteB.position.set(17.5, 0.018, 17);
+  world.add(siteB);
+}
+
+function createEnemy(x, z) {
+  const enemy = new THREE.Group();
+  enemy.position.set(x, 0, z);
+  enemy.userData.health = 100;
+  enemy.userData.hitFlash = 0;
+
+  const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.52, 1.05, 4, 8), mat.enemy);
+  body.position.y = 1.18;
+  body.castShadow = true;
+  body.userData.hitPart = "body";
+  enemy.add(body);
+
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.38, 12, 8), mat.enemy);
+  head.position.y = 2.25;
+  head.castShadow = true;
+  head.userData.hitPart = "head";
+  enemy.add(head);
+
+  const visor = new THREE.Mesh(new THREE.BoxGeometry(0.58, 0.12, 0.12), mat.visor);
+  visor.position.set(0, 2.28, 0.32);
+  visor.userData.hitPart = "head";
+  enemy.add(visor);
+
+  const gun = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.16, 1.1), mat.metal);
+  gun.position.set(0.4, 1.35, 0.45);
+  gun.castShadow = true;
+  enemy.add(gun);
+
+  enemy.userData.parts = [body, head];
+  scene.add(enemy);
+  enemies.push(enemy);
+  return enemy;
+}
+
+function spawnEnemies() {
+  const positions = [
+    [-18, -18], [-13, -20], [-20, -10],
+    [18, 18], [13, 20], [20, 10],
+    [-4, 12], [4, -12],
+  ];
+  for (const [x, z] of positions) createEnemy(x, z);
+}
+
+function createWeapon() {
+  const weapon = new THREE.Group();
+  const receiver = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.22, 1.05), mat.metal);
+  receiver.position.set(0.25, -0.28, -0.72);
+  weapon.add(receiver);
+  const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 0.95, 10), mat.metal);
+  barrel.rotation.x = Math.PI / 2;
+  barrel.position.set(0.25, -0.24, -1.5);
+  weapon.add(barrel);
+  const stock = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.3, 0.58), mat.green);
+  stock.position.set(0.25, -0.35, -0.05);
+  weapon.add(stock);
+  weapon.position.set(0.15, -0.12, -0.12);
+  camera.add(weapon);
+  scene.add(camera);
+  return weapon;
+}
+
+createWorld();
+spawnEnemies();
+const weapon = createWeapon();
+
+function updateHud() {
+  ammoLabel.textContent = String(ammo).padStart(2, "0");
+  reserve = Math.max(0, reserve);
+  ammoLabel.nextElementSibling.textContent = `/ ${reserve}`;
+  healthLabel.textContent = String(Math.max(0, health)).padStart(3, "0");
+  scoreLabel.textContent = `SCORE ${String(score).padStart(6, "0")}`;
+}
+
+function tone(frequency, duration, volume = 0.04, type = "square") {
+  if (!audioContext) return;
+  const osc = audioContext.createOscillator();
+  const gain = audioContext.createGain();
+  osc.type = type;
+  osc.frequency.value = frequency;
+  gain.gain.setValueAtTime(volume, audioContext.currentTime);
+  gain.gain.exponentialRampToValueAtTime(0.001, audioContext.currentTime + duration);
+  osc.connect(gain).connect(audioContext.destination);
+  osc.start();
+  osc.stop(audioContext.currentTime + duration);
+}
+
+function makeImpact(point) {
+  const impact = new THREE.Mesh(
+    new THREE.RingGeometry(0.025, 0.09, 8),
+    new THREE.MeshBasicMaterial({ color: 0xe6d9a6, side: THREE.DoubleSide })
+  );
+  impact.position.copy(point);
+  impact.lookAt(camera.position);
+  scene.add(impact);
+  setTimeout(() => scene.remove(impact), 90);
+}
+
+function reload() {
+  if (reloading || ammo === 30 || reserve === 0) return;
+  reloading = true;
+  statusLabel.textContent = "RELOADING";
+  tone(180, 0.08, 0.025);
+  setTimeout(() => {
+    const needed = 30 - ammo;
+    const taken = Math.min(needed, reserve);
+    ammo += taken;
+    reserve -= taken;
+    reloading = false;
+    statusLabel.textContent = enemies.length ? `${enemies.length} HOSTILES` : "CLEAR";
+    updateHud();
+  }, 900);
+}
+
+function shoot() {
+  if (!playing || reloading) return;
+  const now = performance.now();
+  if (now - lastShot < 110) return;
+  if (ammo <= 0) {
+    reload();
+    return;
+  }
+
+  lastShot = now;
+  ammo--;
+  updateHud();
+  tone(85, 0.07, 0.09, "sawtooth");
+  weapon.position.z += 0.09;
+  setTimeout(() => weapon.position.z -= 0.09, 55);
+
+  const raycaster = new THREE.Raycaster();
+  raycaster.setFromCamera(new THREE.Vector2(0, 0), camera);
+  const targets = [];
+  for (const enemy of enemies) enemy.traverse((child) => {
+    if (child.isMesh) targets.push(child);
+  });
+  const enemyHits = raycaster.intersectObjects(targets, false);
+
+  if (enemyHits.length) {
+    const hitObject = enemyHits[0].object;
+    const enemy = hitObject.parent;
+    const isHeadshot = hitObject.userData.hitPart === "head";
+    enemy.userData.health -= isHeadshot ? 100 : 34;
+    makeImpact(enemyHits[0].point);
+    tone(isHeadshot ? 95 : 55, 0.05, isHeadshot ? 0.07 : 0.05);
+    if (enemy.userData.health <= 0) {
+      score += isHeadshot ? 650 : 500;
+      scene.remove(enemy);
+      enemies.splice(enemies.indexOf(enemy), 1);
+      statusLabel.textContent = `${enemies.length} HOSTILES`;
+      if (!enemies.length) endGame(true);
+    }
+  } else {
+    const allHits = raycaster.intersectObjects([...obstacles, floor], false);
+    if (allHits.length) makeImpact(allHits[0].point);
+  }
+  updateHud();
+}
+
+const floor = world.children[0];
+
+function circleHits(x, z, radius = 0.55) {
+  for (const wall of obstacles) {
+    const box3 = new THREE.Box3().setFromObject(wall);
+    if (x + radius > box3.min.x && x - radius < box3.max.x &&
+        z + radius > box3.min.z && z - radius < box3.max.z) return true;
+  }
+  return false;
+}
+
+function movePlayer(delta) {
+  const forward = new THREE.Vector3(-Math.sin(yaw), 0, -Math.cos(yaw));
+  const right = new THREE.Vector3(Math.cos(yaw), 0, -Math.sin(yaw));
+  const movement = new THREE.Vector3();
+  if (keys.KeyW) movement.add(forward);
+  if (keys.KeyS) movement.sub(forward);
+  if (keys.KeyD) movement.add(right);
+  if (keys.KeyA) movement.sub(right);
+  if (movement.lengthSq() === 0) return;
+
+  movement.normalize();
+  const speed = keys.ShiftLeft ? 8.2 : 5.2;
+  const nextX = camera.position.x + movement.x * speed * delta;
+  const nextZ = camera.position.z + movement.z * speed * delta;
+  if (!circleHits(nextX, camera.position.z)) camera.position.x = THREE.MathUtils.clamp(nextX, -23.5, 23.5);
+  if (!circleHits(camera.position.x, nextZ)) camera.position.z = THREE.MathUtils.clamp(nextZ, -23.5, 23.5);
+}
+
+function updateEnemies(delta) {
+  const now = performance.now();
+  for (const enemy of [...enemies]) {
+    const toPlayer = camera.position.clone().sub(enemy.position);
+    toPlayer.y = 0;
+    const distance = toPlayer.length();
+    const direction = toPlayer.normalize();
+    const lookYaw = Math.atan2(direction.x, direction.z);
+    enemy.rotation.y = lookYaw;
+
+    if (distance > 8) {
+      const next = enemy.position.clone().add(direction.multiplyScalar(1.15 * delta));
+      if (!circleHits(next.x, next.z, 0.7)) enemy.position.copy(next);
+    } else if (distance < 22 && now - lastEnemyShot > 950) {
+      if (Math.random() < 0.72) damagePlayer(5 + Math.floor(Math.random() * 5));
+      tone(70, 0.08, 0.025);
+      lastEnemyShot = now;
+    }
+  }
+}
+
+function damagePlayer(amount) {
+  if (!playing) return;
+  health -= amount;
+  if (health <= 0) endGame(false);
+  updateHud();
+  document.body.animate(
+    [{ filter: "brightness(1)" }, { filter: "brightness(2) sepia(1) saturate(3)" }, { filter: "brightness(1)" }],
+    { duration: 140 }
+  );
+}
+
+function endGame(won) {
+  playing = false;
+  document.exitPointerLock?.();
+  document.body.classList.remove("playing");
+  document.getElementById("end-eyebrow").textContent = won ? "MISSION STATUS // COMPLETE" : "MISSION STATUS // FAILED";
+  document.getElementById("end-title").textContent = won ? "任務完成" : "行動失敗";
+  document.getElementById("end-score").textContent = `SCORE ${String(score).padStart(6, "0")}`;
+  endScreen.classList.remove("hidden");
+}
+
+function resetGame() {
+  for (const enemy of [...enemies]) scene.remove(enemy);
+  enemies.length = 0;
+  spawnEnemies();
+  health = 100;
+  ammo = 30;
+  reserve = 90;
+  score = 0;
+  reloading = false;
+  camera.position.set(0, 1.7, 17);
+  yaw = 0;
+  pitch = 0;
+  camera.rotation.set(0, 0, 0);
+  updateHud();
+  statusLabel.textContent = "OBJECTIVE ACTIVE";
+  endScreen.classList.add("hidden");
+}
+
+function startGame() {
+  resetGame();
+  startScreen.classList.add("hidden");
+  endScreen.classList.add("hidden");
+  playing = true;
+  document.body.classList.add("playing");
+  audioContext ||= new (window.AudioContext || window.webkitAudioContext)();
+  renderer.domElement.requestPointerLock();
+}
+
+startButton.addEventListener("click", startGame);
+restartButton.addEventListener("click", startGame);
+
+document.addEventListener("pointerlockchange", () => {
+  if (document.pointerLockElement !== renderer.domElement && playing) {
+    statusLabel.textContent = "PAUSED // CLICK TO RESUME";
+  } else if (document.pointerLockElement === renderer.domElement && playing) {
+    statusLabel.textContent = `${enemies.length} HOSTILES`;
+  }
+});
+
+renderer.domElement.addEventListener("click", () => {
+  if (playing && document.pointerLockElement !== renderer.domElement) renderer.domElement.requestPointerLock();
+});
+
+document.addEventListener("mousemove", (event) => {
+  if (document.pointerLockElement !== renderer.domElement) return;
+  yaw -= event.movementX * 0.0022;
+  pitch -= event.movementY * 0.0022;
+  pitch = THREE.MathUtils.clamp(pitch, -1.45, 1.45);
+  camera.rotation.set(pitch, yaw, 0, "YXZ");
+});
+
+document.addEventListener("mousedown", (event) => {
+  if (event.button === 0) shoot();
+});
+document.addEventListener("keydown", (event) => {
+  keys[event.code] = true;
+  if (event.code === "KeyR") reload();
+});
+document.addEventListener("keyup", (event) => { keys[event.code] = false; });
+
+window.addEventListener("resize", () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+const clock = new THREE.Clock();
+function animate() {
+  requestAnimationFrame(animate);
+  const delta = Math.min(clock.getDelta(), 0.05);
+  if (playing) {
+    movePlayer(delta);
+    updateEnemies(delta);
+  }
+  renderer.render(scene, camera);
+}
+
+updateHud();
+animate();
