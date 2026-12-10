@@ -42,6 +42,8 @@ scene.add(world);
 const obstacles = [];
 const enemies = [];
 const keys = {};
+const ENEMY_WAVE_INTERVAL = 30_000;
+const ENEMIES_PER_WAVE = 6;
 let yaw = 0;
 let pitch = 0;
 let health = 100;
@@ -52,6 +54,7 @@ let playing = false;
 let reloading = false;
 let lastShot = 0;
 let lastEnemyShot = 0;
+let nextEnemyWaveAt = 0;
 let audioContext = null;
 
 const mat = {
@@ -280,6 +283,45 @@ function spawnEnemies() {
   for (const [x, z] of positions) createEnemy(x, z);
 }
 
+function findRandomSpawnPosition() {
+  let fallback = null;
+  let bestScore = -Infinity;
+
+  for (let attempt = 0; attempt < 250; attempt++) {
+    const x = THREE.MathUtils.randFloat(-22, 22);
+    const z = THREE.MathUtils.randFloat(-22, 22);
+    if (circleHits(x, z, 0.8)) continue;
+
+    const playerDistance = Math.hypot(x - camera.position.x, z - camera.position.z);
+    const enemyDistance = enemies.reduce(
+      (minimum, enemy) => Math.min(minimum, Math.hypot(x - enemy.position.x, z - enemy.position.z)),
+      Infinity
+    );
+    const spawnQuality = Math.min(playerDistance / 12, enemyDistance / 2.5);
+
+    if (spawnQuality > bestScore) {
+      fallback = new THREE.Vector2(x, z);
+      bestScore = spawnQuality;
+    }
+    if (playerDistance >= 12 && enemyDistance >= 2.5) return new THREE.Vector2(x, z);
+  }
+
+  return fallback;
+}
+
+function spawnReinforcements(count) {
+  for (let i = 0; i < count; i++) {
+    const position = findRandomSpawnPosition();
+    if (!position) {
+      console.error("Unable to find a clear position for enemy reinforcements.");
+      break;
+    }
+    createEnemy(position.x, position.y);
+  }
+  statusLabel.textContent = `${enemies.length} HOSTILES // REINFORCEMENTS`;
+  updateHud();
+}
+
 function createWeapon() {
   const weapon = new THREE.Group();
   const receiver = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.22, 1.05), mat.metal);
@@ -300,21 +342,27 @@ function createWeapon() {
 
 createWorld();
 const weapon = createWeapon();
+spawnEnemies();
 
 async function initializeEnemies() {
   try {
     await loadEnemyModel();
-    for (const enemy of [...enemies]) scene.remove(enemy);
+    const currentEnemies = enemies.map((enemy) => ({
+      x: enemy.position.x,
+      z: enemy.position.z,
+      health: enemy.userData.health,
+    }));
+    for (const enemy of enemies) scene.remove(enemy);
     enemies.length = 0;
-    spawnEnemies();
+    for (const enemy of currentEnemies) {
+      const upgraded = createEnemy(enemy.x, enemy.z);
+      upgraded.userData.health = enemy.health;
+    }
     statusLabel.textContent = `${enemies.length} HOSTILES`;
     updateHud();
   } catch (error) {
     console.error("Failed to load enemy model:", error);
-    for (const enemy of [...enemies]) scene.remove(enemy);
-    enemies.length = 0;
-    spawnEnemies();
-    statusLabel.textContent = "敵人模型載入失敗";
+    statusLabel.textContent = "敵人模型載入失敗，使用備用模型";
   }
 }
 
@@ -406,7 +454,6 @@ function shoot() {
       scene.remove(enemy);
       enemies.splice(enemies.indexOf(enemy), 1);
       statusLabel.textContent = `${enemies.length} HOSTILES`;
-      if (!enemies.length) endGame(true);
     }
   } else {
     const allHits = raycaster.intersectObjects([...obstacles, floor], false);
@@ -509,6 +556,7 @@ function resetGame() {
   reserve = 90;
   score = 0;
   reloading = false;
+  nextEnemyWaveAt = 0;
   camera.position.set(0, 1.7, 17);
   yaw = 0;
   pitch = 0;
@@ -520,6 +568,7 @@ function resetGame() {
 
 function startGame() {
   resetGame();
+  nextEnemyWaveAt = performance.now() + ENEMY_WAVE_INTERVAL;
   startScreen.classList.add("hidden");
   endScreen.classList.add("hidden");
   playing = true;
@@ -571,6 +620,11 @@ function animate() {
   requestAnimationFrame(animate);
   const delta = Math.min(clock.getDelta(), 0.05);
   if (playing) {
+    const now = performance.now();
+    if (now >= nextEnemyWaveAt) {
+      spawnReinforcements(ENEMIES_PER_WAVE);
+      nextEnemyWaveAt = now + ENEMY_WAVE_INTERVAL;
+    }
     movePlayer(delta);
     updateEnemies(delta);
   }
