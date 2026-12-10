@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { clone as cloneSkeleton } from "three/addons/utils/SkeletonUtils.js";
 
 const gameHost = document.getElementById("game");
 const startScreen = document.getElementById("start-screen");
@@ -70,6 +71,30 @@ const mat = {
 const assetRoot = "./assets/kenney_city-kit-industrial_2.0/Models/GLB format/";
 const modelLoader = new GLTFLoader();
 const loadedModels = new Map();
+let enemyTemplate = null;
+let enemyWalkClip = null;
+let enemyAttackClip = null;
+
+async function loadEnemyModel() {
+  const gltf = await modelLoader.loadAsync("./assets/people2.glb");
+  enemyTemplate = gltf.scene;
+  enemyTemplate.updateMatrixWorld(true);
+
+  const bounds = new THREE.Box3().setFromObject(enemyTemplate);
+  const size = bounds.getSize(new THREE.Vector3());
+  const targetHeight = 2.25;
+  enemyTemplate.scale.setScalar(targetHeight / Math.max(size.y, 0.001));
+  enemyTemplate.updateMatrixWorld(true);
+
+  enemyWalkClip = THREE.AnimationClip.findByName(gltf.animations, "walk");
+  enemyAttackClip = THREE.AnimationClip.findByName(gltf.animations, "attack");
+
+  enemyTemplate.traverse((child) => {
+    if (!child.isMesh) return;
+    child.castShadow = true;
+    child.receiveShadow = true;
+  });
+}
 
 async function loadIndustrialModel(name) {
   if (loadedModels.has(name)) return loadedModels.get(name).clone(true);
@@ -208,29 +233,39 @@ function createEnemy(x, z) {
   enemy.userData.health = 100;
   enemy.userData.hitFlash = 0;
 
-  const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.52, 1.05, 4, 8), mat.enemy);
-  body.position.y = 1.18;
-  body.castShadow = true;
-  body.userData.hitPart = "body";
-  enemy.add(body);
+  if (enemyTemplate) {
+    const model = cloneSkeleton(enemyTemplate);
+    model.traverse((child) => {
+      if (!child.isMesh) return;
+      child.userData.enemy = enemy;
+      child.userData.hitPart = "body";
+    });
+    enemy.add(model);
 
-  const head = new THREE.Mesh(new THREE.SphereGeometry(0.38, 12, 8), mat.enemy);
-  head.position.y = 2.25;
-  head.castShadow = true;
-  head.userData.hitPart = "head";
-  enemy.add(head);
+    const mixer = new THREE.AnimationMixer(model);
+    enemy.userData.mixer = mixer;
+    enemy.userData.action = null;
+    if (enemyWalkClip) {
+      const walkAction = mixer.clipAction(enemyWalkClip);
+      walkAction.play();
+      enemy.userData.action = walkAction;
+    }
+  } else {
+    const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.52, 1.05, 4, 8), mat.enemy);
+    body.position.y = 1.18;
+    body.castShadow = true;
+    body.userData.hitPart = "body";
+    body.userData.enemy = enemy;
+    enemy.add(body);
 
-  const visor = new THREE.Mesh(new THREE.BoxGeometry(0.58, 0.12, 0.12), mat.visor);
-  visor.position.set(0, 2.28, 0.32);
-  visor.userData.hitPart = "head";
-  enemy.add(visor);
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.38, 12, 8), mat.enemy);
+    head.position.y = 2.25;
+    head.castShadow = true;
+    head.userData.hitPart = "head";
+    head.userData.enemy = enemy;
+    enemy.add(head);
+  }
 
-  const gun = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.16, 1.1), mat.metal);
-  gun.position.set(0.4, 1.35, 0.45);
-  gun.castShadow = true;
-  enemy.add(gun);
-
-  enemy.userData.parts = [body, head];
   scene.add(enemy);
   enemies.push(enemy);
   return enemy;
@@ -264,8 +299,26 @@ function createWeapon() {
 }
 
 createWorld();
-spawnEnemies();
 const weapon = createWeapon();
+
+async function initializeEnemies() {
+  try {
+    await loadEnemyModel();
+    for (const enemy of [...enemies]) scene.remove(enemy);
+    enemies.length = 0;
+    spawnEnemies();
+    statusLabel.textContent = `${enemies.length} HOSTILES`;
+    updateHud();
+  } catch (error) {
+    console.error("Failed to load enemy model:", error);
+    for (const enemy of [...enemies]) scene.remove(enemy);
+    enemies.length = 0;
+    spawnEnemies();
+    statusLabel.textContent = "敵人模型載入失敗";
+  }
+}
+
+initializeEnemies();
 
 function updateHud() {
   ammoLabel.textContent = String(ammo).padStart(2, "0");
@@ -341,8 +394,10 @@ function shoot() {
 
   if (enemyHits.length) {
     const hitObject = enemyHits[0].object;
-    const enemy = hitObject.parent;
-    const isHeadshot = hitObject.userData.hitPart === "head";
+    const enemy = hitObject.userData.enemy;
+    if (!enemy) return;
+    const localHit = enemy.worldToLocal(enemyHits[0].point.clone());
+    const isHeadshot = hitObject.userData.hitPart === "head" || localHit.y > 1.78;
     enemy.userData.health -= isHeadshot ? 100 : 34;
     makeImpact(enemyHits[0].point);
     tone(isHeadshot ? 95 : 55, 0.05, isHeadshot ? 0.07 : 0.05);
@@ -398,6 +453,20 @@ function updateEnemies(delta) {
     const direction = toPlayer.normalize();
     const lookYaw = Math.atan2(direction.x, direction.z);
     enemy.rotation.y = lookYaw;
+
+    const mixer = enemy.userData.mixer;
+    if (mixer) {
+      mixer.update(delta);
+      const wantedClip = distance > 8 ? enemyWalkClip : enemyAttackClip;
+      if (wantedClip) {
+        const wantedAction = mixer.clipAction(wantedClip);
+        if (enemy.userData.action !== wantedAction) {
+          enemy.userData.action?.fadeOut(0.18);
+          wantedAction.reset().fadeIn(0.18).play();
+          enemy.userData.action = wantedAction;
+        }
+      }
+    }
 
     if (distance > 8) {
       const next = enemy.position.clone().add(direction.multiplyScalar(1.15 * delta));
