@@ -13,8 +13,8 @@ const statusLabel = document.getElementById("status");
 const scoreLabel = document.getElementById("score");
 
 const scene = new THREE.Scene();
-scene.background = new THREE.Color(0x9da49a);
-scene.fog = new THREE.Fog(0x8f9689, 24, 62);
+scene.background = new THREE.Color(0xb1b5a8);
+scene.fog = new THREE.Fog(0xa8ada1, 35, 72);
 
 const camera = new THREE.PerspectiveCamera(72, innerWidth / innerHeight, 0.1, 120);
 camera.position.set(0, 1.7, 17);
@@ -26,10 +26,11 @@ renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 gameHost.appendChild(renderer.domElement);
 
-scene.add(new THREE.HemisphereLight(0xe7eadc, 0x30342f, 1.9));
-const sun = new THREE.DirectionalLight(0xfff4d6, 2.2);
+scene.add(new THREE.HemisphereLight(0xf2f1df, 0x62675d, 2.8));
+const sun = new THREE.DirectionalLight(0xfff4d6, 2.8);
 sun.position.set(-12, 24, 10);
 sun.castShadow = true;
+sun.shadow.bias = -0.0004;
 sun.shadow.mapSize.set(2048, 2048);
 sun.shadow.camera.left = -30;
 sun.shadow.camera.right = 30;
@@ -40,6 +41,7 @@ scene.add(sun);
 const world = new THREE.Group();
 scene.add(world);
 const obstacles = [];
+const sceneCollisionMeshes = [];
 const enemies = [];
 const keys = {};
 let floor = null;
@@ -239,9 +241,11 @@ async function loadSceneModel() {
     sceneModel.updateMatrixWorld(true);
     const bounds = new THREE.Box3().setFromObject(sceneModel);
     const size = bounds.getSize(new THREE.Vector3());
-    const scale = 46 / Math.max(size.x, size.z, 0.001);
+    const horizontalScale = 96 / Math.max(size.x, size.z, 0.001);
+    const targetBuildingHeight = 6.75;
+    const verticalScale = targetBuildingHeight / Math.max(size.y, 0.001);
 
-    sceneModel.scale.setScalar(scale);
+    sceneModel.scale.set(horizontalScale, verticalScale, horizontalScale);
     sceneModel.updateMatrixWorld(true);
     const scaledBounds = new THREE.Box3().setFromObject(sceneModel);
     const scaledCenter = scaledBounds.getCenter(new THREE.Vector3());
@@ -251,6 +255,14 @@ async function loadSceneModel() {
       if (!child.isMesh) return;
       child.castShadow = true;
       child.receiveShadow = true;
+      if (child.material) {
+        const materials = Array.isArray(child.material) ? child.material : [child.material];
+        for (const material of materials) {
+          if ("roughness" in material) material.roughness = Math.max(material.roughness, 0.72);
+          if ("envMapIntensity" in material) material.envMapIntensity = 0.6;
+        }
+      }
+      sceneCollisionMeshes.push(child);
     });
 
     floor = new THREE.Mesh(
@@ -292,6 +304,10 @@ function createEnemy(x, z) {
   enemy.position.set(x, 0, z);
   enemy.userData.health = 100;
   enemy.userData.hitFlash = 0;
+  enemy.userData.speed = THREE.MathUtils.randFloat(1.05, 1.35);
+  enemy.userData.strafeSign = Math.random() < 0.5 ? -1 : 1;
+  enemy.userData.strafeTimer = THREE.MathUtils.randFloat(1.2, 3.2);
+  enemy.userData.nextShotAt = 0;
 
   if (enemyTemplate) {
     const model = cloneSkeleton(enemyTemplate);
@@ -337,7 +353,10 @@ function spawnEnemies() {
     [18, 18], [13, 20], [20, 10],
     [-4, 12], [4, -12],
   ];
-  for (const [x, z] of positions) createEnemy(x, z);
+  for (const [x, z] of positions) {
+    if (circleHits(x, z, 0.8) || pointInsideSceneModel(x, z, 0.8)) continue;
+    createEnemy(x, z);
+  }
 }
 
 function findRandomSpawnPosition() {
@@ -347,7 +366,7 @@ function findRandomSpawnPosition() {
   for (let attempt = 0; attempt < 250; attempt++) {
     const x = THREE.MathUtils.randFloat(-22, 22);
     const z = THREE.MathUtils.randFloat(-22, 22);
-    if (circleHits(x, z, 0.8)) continue;
+    if (circleHits(x, z, 0.8) || pointInsideSceneModel(x, z, 0.8)) continue;
 
     const playerDistance = Math.hypot(x - camera.position.x, z - camera.position.z);
     const enemyDistance = enemies.reduce(
@@ -512,19 +531,45 @@ function shoot() {
       statusLabel.textContent = `${enemies.length} HOSTILES`;
     }
   } else {
-    const allHits = raycaster.intersectObjects([...obstacles, floor], false);
+    const allHits = raycaster.intersectObjects([...obstacles, ...sceneCollisionMeshes, floor], false);
     if (allHits.length) makeImpact(allHits[0].point);
   }
   updateHud();
 }
 
-function circleHits(x, z, radius = 0.55) {
+function circleHits(x, z, radius = 0.55, origin = null) {
   for (const wall of obstacles) {
     const box3 = new THREE.Box3().setFromObject(wall);
     if (x + radius > box3.min.x && x - radius < box3.max.x &&
         z + radius > box3.min.z && z - radius < box3.max.z) return true;
   }
+
+  if (sceneCollisionMeshes.length) {
+    const rayOrigin = origin || camera.position;
+    const start = new THREE.Vector3(rayOrigin.x, 1.7, rayOrigin.z);
+    const end = new THREE.Vector3(x, 1.7, z);
+    const direction = end.clone().sub(start);
+    const distance = direction.length();
+    if (distance > 0) {
+      direction.normalize();
+      const raycaster = new THREE.Raycaster(start, direction, 0, distance + radius);
+      if (raycaster.intersectObjects(sceneCollisionMeshes, false).length) return true;
+    }
+  }
   return false;
+}
+
+function pointInsideSceneModel(x, z, radius = 0.7) {
+  if (!sceneCollisionMeshes.length) return false;
+  const ray = new THREE.Raycaster(
+    new THREE.Vector3(x, 20, z),
+    new THREE.Vector3(0, -1, 0),
+    0,
+    40
+  );
+  const hits = ray.intersectObjects(sceneCollisionMeshes, false);
+  if (!hits.length) return false;
+  return hits.some((hit) => hit.point.y > 0.25);
 }
 
 function movePlayer(delta) {
@@ -553,7 +598,11 @@ function updateEnemies(delta) {
     const distance = toPlayer.length();
     const direction = toPlayer.normalize();
     const lookYaw = Math.atan2(direction.x, direction.z);
-    enemy.rotation.y = lookYaw;
+    const yawDifference = Math.atan2(
+      Math.sin(lookYaw - enemy.rotation.y),
+      Math.cos(lookYaw - enemy.rotation.y)
+    );
+    enemy.rotation.y += yawDifference * Math.min(1, delta * 5);
 
     const mixer = enemy.userData.mixer;
     if (mixer) {
@@ -569,13 +618,67 @@ function updateEnemies(delta) {
       }
     }
 
-    if (distance > 8) {
-      const next = enemy.position.clone().add(direction.multiplyScalar(1.15 * delta));
-      if (!circleHits(next.x, next.z, 0.7)) enemy.position.copy(next);
-    } else if (distance < 22 && now - lastEnemyShot > 950) {
+    enemy.userData.strafeTimer -= delta;
+    if (enemy.userData.strafeTimer <= 0) {
+      enemy.userData.strafeTimer = THREE.MathUtils.randFloat(1.2, 3.2);
+      if (Math.random() < 0.35) enemy.userData.strafeSign *= -1;
+    }
+
+    const separation = new THREE.Vector3();
+    for (const other of enemies) {
+      if (other === enemy) continue;
+      const offset = enemy.position.clone().sub(other.position);
+      offset.y = 0;
+      const gap = offset.length();
+      if (gap > 0 && gap < 2.4) {
+        separation.add(offset.normalize().multiplyScalar((2.4 - gap) / 2.4));
+      }
+    }
+
+    const moveDirection = new THREE.Vector3();
+    if (distance > 9.5) {
+      moveDirection.copy(direction);
+    } else if (distance < 6) {
+      moveDirection.copy(direction).multiplyScalar(-1);
+    } else {
+      moveDirection.set(-direction.z, 0, direction.x)
+        .multiplyScalar(enemy.userData.strafeSign);
+    }
+
+    if (separation.lengthSq() > 0) moveDirection.add(separation.multiplyScalar(1.4));
+    if (moveDirection.lengthSq() > 0) moveDirection.normalize();
+
+    const speed = enemy.userData.speed * (distance > 9.5 ? 1.25 : 0.85);
+    let next = enemy.position.clone().add(moveDirection.multiplyScalar(speed * delta));
+
+    if (circleHits(next.x, next.z, 0.7, enemy.position)) {
+      const sideways = new THREE.Vector3(-direction.z, 0, direction.x)
+        .multiplyScalar(enemy.userData.strafeSign);
+      const sidewaysNext = enemy.position.clone().add(sideways.multiplyScalar(speed * 1.25 * delta));
+      if (!circleHits(sidewaysNext.x, sidewaysNext.z, 0.7, enemy.position)) {
+        next = sidewaysNext;
+      } else {
+        enemy.userData.strafeSign *= -1;
+        const reverseNext = enemy.position.clone()
+          .add(sideways.multiplyScalar(-speed * 1.25 * delta));
+        if (!circleHits(reverseNext.x, reverseNext.z, 0.7, enemy.position)) next = reverseNext;
+        else next = enemy.position.clone();
+      }
+    }
+
+    enemy.position.copy(next);
+
+    const playerLine = new THREE.Raycaster(
+      new THREE.Vector3(enemy.position.x, 1.2, enemy.position.z),
+      direction,
+      0,
+      distance
+    );
+    const blocked = playerLine.intersectObjects([...obstacles, ...sceneCollisionMeshes], false).length > 0;
+    if (!blocked && distance < 22 && now >= enemy.userData.nextShotAt) {
+      enemy.userData.nextShotAt = now + THREE.MathUtils.randInt(900, 1700);
       if (Math.random() < 0.72) damagePlayer(5 + Math.floor(Math.random() * 5));
       tone(70, 0.08, 0.025);
-      lastEnemyShot = now;
     }
   }
 }
