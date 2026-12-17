@@ -42,6 +42,7 @@ scene.add(world);
 const obstacles = [];
 const enemies = [];
 const keys = {};
+let floor = null;
 const ENEMY_WAVE_INTERVAL = 30_000;
 const ENEMIES_PER_WAVE = 6;
 let yaw = 0;
@@ -150,7 +151,7 @@ function box(w, h, d, material, x, y, z, collidable = true) {
 }
 
 function createWorld() {
-  const floor = new THREE.Mesh(new THREE.PlaneGeometry(50, 50), mat.sand);
+  floor = new THREE.Mesh(new THREE.PlaneGeometry(50, 50), mat.sand);
   floor.rotation.x = -Math.PI / 2;
   floor.receiveShadow = true;
   world.add(floor);
@@ -228,6 +229,62 @@ function createWorld() {
   siteB.rotation.x = -Math.PI / 2;
   siteB.position.set(17.5, 0.018, 17);
   world.add(siteB);
+}
+
+async function loadSceneModel() {
+  try {
+    const gltf = await modelLoader.loadAsync("./assets/scene.glb");
+    const sceneModel = gltf.scene;
+
+    sceneModel.updateMatrixWorld(true);
+    const bounds = new THREE.Box3().setFromObject(sceneModel);
+    const size = bounds.getSize(new THREE.Vector3());
+    const scale = 46 / Math.max(size.x, size.z, 0.001);
+
+    sceneModel.scale.setScalar(scale);
+    sceneModel.updateMatrixWorld(true);
+    const scaledBounds = new THREE.Box3().setFromObject(sceneModel);
+    const scaledCenter = scaledBounds.getCenter(new THREE.Vector3());
+    sceneModel.position.set(-scaledCenter.x, -scaledBounds.min.y, -scaledCenter.z);
+
+    sceneModel.traverse((child) => {
+      if (!child.isMesh) return;
+      child.castShadow = true;
+      child.receiveShadow = true;
+    });
+
+    floor = new THREE.Mesh(
+      new THREE.PlaneGeometry(50, 50),
+      mat.sand
+    );
+    floor.rotation.x = -Math.PI / 2;
+    floor.position.y = -0.02;
+    floor.receiveShadow = true;
+    world.add(floor);
+    world.add(sceneModel);
+
+    for (const [w, d, x, z] of [
+      [50, 1, 0, -25],
+      [50, 1, 0, 25],
+      [1, 50, -25, 0],
+      [1, 50, 25, 0],
+    ]) {
+      const boundary = new THREE.Mesh(
+        new THREE.BoxGeometry(w, 4, d),
+        new THREE.MeshBasicMaterial({ visible: false })
+      );
+      boundary.visible = false;
+      boundary.position.set(x, 2, z);
+      world.add(boundary);
+      obstacles.push(boundary);
+    }
+
+    statusLabel.textContent = "場景載入完成";
+  } catch (error) {
+    console.error("Failed to load scene.glb:", error);
+    createWorld();
+    statusLabel.textContent = "場景載入失敗，使用備援地圖";
+  }
 }
 
 function createEnemy(x, z) {
@@ -340,9 +397,10 @@ function createWeapon() {
   return weapon;
 }
 
-createWorld();
 const weapon = createWeapon();
 spawnEnemies();
+loadSceneModel();
+void initializeEnemies();
 
 async function initializeEnemies() {
   try {
@@ -365,8 +423,6 @@ async function initializeEnemies() {
     statusLabel.textContent = "敵人模型載入失敗，使用備用模型";
   }
 }
-
-initializeEnemies();
 
 function updateHud() {
   ammoLabel.textContent = String(ammo).padStart(2, "0");
@@ -461,8 +517,6 @@ function shoot() {
   }
   updateHud();
 }
-
-const floor = world.children[0];
 
 function circleHits(x, z, radius = 0.55) {
   for (const wall of obstacles) {

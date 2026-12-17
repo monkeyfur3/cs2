@@ -6,6 +6,7 @@
 
 ## Assets
 場景工業建築使用 Kenney 的 [City Kit Industrial 2.0](https://kenney.nl/assets/city-kit-industrial)，授權為 CC0 1.0。
+主要場景模型為 `assets/scene.glb`。
 
 ## How to Play
 點擊「進入戰場」並進行第一人稱瞄準。每 30 秒會在場景中的隨機安全位置刷新 6 名敵人；清空敵人不會結束遊戲，生命值歸零時任務失敗。
