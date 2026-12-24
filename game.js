@@ -46,8 +46,10 @@ const enemies = [];
 const keys = {};
 let floor = null;
 const ENEMY_WAVE_INTERVAL = 30_000;
+const FIRST_ENEMY_WAVE_DELAY = 5_000;
 const ENEMIES_PER_WAVE = 6;
 const CLEAR_RESPAWN_DELAY = 5_000;
+const MIN_SPAWN_DISTANCE_FROM_PLAYER = 18;
 const ROAD_SPAWN_POINTS = [
   [-20, -20], [-14, -20], [-7, -20], [0, -20], [7, -20], [14, -20], [20, -20],
   [-20, -13], [-10, -13], [0, -13], [10, -13], [20, -13],
@@ -121,6 +123,15 @@ async function loadIndustrialModel(name) {
     if (!child.isMesh) return;
     child.castShadow = true;
     child.receiveShadow = true;
+    const materials = Array.isArray(child.material) ? child.material : [child.material];
+    for (const material of materials) {
+      if (!material) continue;
+      material.color.set(0xffffff);
+      if (material.map) {
+        material.map.colorSpace = THREE.SRGBColorSpace;
+        material.map.needsUpdate = true;
+      }
+    }
   });
   loadedModels.set(name, root);
   return root.clone(true);
@@ -269,8 +280,12 @@ async function loadSceneModel() {
       if (child.material) {
         const materials = Array.isArray(child.material) ? child.material : [child.material];
         for (const material of materials) {
-          if ("roughness" in material) material.roughness = Math.max(material.roughness, 0.72);
-          if ("envMapIntensity" in material) material.envMapIntensity = 0.6;
+          if (!material) continue;
+          material.color.set(0xffffff);
+          if (material.map) {
+            material.map.colorSpace = THREE.SRGBColorSpace;
+            material.map.needsUpdate = true;
+          }
         }
       }
       sceneCollisionMeshes.push(child);
@@ -365,6 +380,8 @@ function spawnEnemies() {
     [-20,  20], [-7,  20], [7,  20], [20,  20],
   ];
   for (const [x, z] of startingPositions) {
+    const playerDistance = Math.hypot(x - camera.position.x, z - camera.position.z);
+    if (playerDistance < MIN_SPAWN_DISTANCE_FROM_PLAYER) continue;
     if (!circleHits(x, z, 0.8) && !pointInsideSceneModel(x, z, 0.8)) {
       createEnemy(x, z);
     }
@@ -382,17 +399,18 @@ function findRandomSpawnPosition() {
     if (circleHits(x, z, 0.8) || pointInsideSceneModel(x, z, 0.8)) continue;
 
     const playerDistance = Math.hypot(x - camera.position.x, z - camera.position.z);
+    if (playerDistance < MIN_SPAWN_DISTANCE_FROM_PLAYER) continue;
     const enemyDistance = enemies.reduce(
       (minimum, enemy) => Math.min(minimum, Math.hypot(x - enemy.position.x, z - enemy.position.z)),
       Infinity
     );
-    const spawnQuality = Math.min(playerDistance / 12, enemyDistance / 4.5);
+    const spawnQuality = Math.min(playerDistance / MIN_SPAWN_DISTANCE_FROM_PLAYER, enemyDistance / 4.5);
 
     if (spawnQuality > bestScore) {
       fallback = new THREE.Vector2(x, z);
       bestScore = spawnQuality;
     }
-    if (playerDistance >= 12 && enemyDistance >= 4.5) return new THREE.Vector2(x, z);
+    if (enemyDistance >= 4.5) return new THREE.Vector2(x, z);
   }
 
   for (let attempt = 0; attempt < 250; attempt++) {
@@ -409,17 +427,18 @@ function findRandomSpawnPosition() {
     if (circleHits(x, z, 0.8) || pointInsideSceneModel(x, z, 0.8)) continue;
 
     const playerDistance = Math.hypot(x - camera.position.x, z - camera.position.z);
+    if (playerDistance < MIN_SPAWN_DISTANCE_FROM_PLAYER) continue;
     const enemyDistance = enemies.reduce(
       (minimum, enemy) => Math.min(minimum, Math.hypot(x - enemy.position.x, z - enemy.position.z)),
       Infinity
     );
-    const spawnQuality = Math.min(playerDistance / 12, enemyDistance / 4.5);
+    const spawnQuality = Math.min(playerDistance / MIN_SPAWN_DISTANCE_FROM_PLAYER, enemyDistance / 4.5);
 
     if (spawnQuality > bestScore) {
       fallback = new THREE.Vector2(x, z);
       bestScore = spawnQuality;
     }
-    if (playerDistance >= 12 && enemyDistance >= 4.5) return new THREE.Vector2(x, z);
+    if (enemyDistance >= 4.5) return new THREE.Vector2(x, z);
   }
 
   return fallback;
@@ -771,7 +790,7 @@ function resetGame() {
 
 function startGame() {
   resetGame();
-  nextEnemyWaveAt = performance.now() + ENEMY_WAVE_INTERVAL;
+  nextEnemyWaveAt = performance.now() + FIRST_ENEMY_WAVE_DELAY;
   startScreen.classList.add("hidden");
   endScreen.classList.add("hidden");
   playing = true;
