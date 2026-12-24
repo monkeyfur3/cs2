@@ -11,6 +11,10 @@ const ammoLabel = document.getElementById("ammo");
 const healthLabel = document.getElementById("health");
 const statusLabel = document.getElementById("status");
 const scoreLabel = document.getElementById("score");
+const survivalLabel = document.getElementById("survival-time");
+const killFeed = document.getElementById("kill-feed");
+const radarCanvas = document.getElementById("radar-canvas");
+const damageIndicator = document.getElementById("damage-indicator");
 
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0xb1b5a8);
@@ -71,6 +75,11 @@ let lastShot = 0;
 let lastEnemyShot = 0;
 let nextEnemyWaveAt = 0;
 let clearRespawnAt = 0;
+let survivalStartedAt = 0;
+let spread = 0;
+let previousMovement = new THREE.Vector3();
+let currentWeapon = "rifle";
+let smokeCount = 3;
 let audioContext = null;
 
 const mat = {
@@ -510,6 +519,109 @@ function updateHud() {
   scoreLabel.textContent = `SCORE ${String(score).padStart(6, "0")}`;
 }
 
+function updateCrosshair() {
+  const gap = 8 + spread * 1.25;
+  const crosshair = document.getElementById("crosshair");
+  crosshair.style.setProperty("--crosshair-gap", `${gap}px`);
+  const left = crosshair.children[0];
+  const right = crosshair.children[1];
+  const top = crosshair.children[2];
+  const bottom = crosshair.children[3];
+  left.style.right = "auto";
+  left.style.left = `${17 - gap - 7}px`;
+  right.style.left = "auto";
+  right.style.right = `${17 - gap - 7}px`;
+  top.style.bottom = "auto";
+  top.style.top = `${17 - gap - 7}px`;
+  bottom.style.top = "auto";
+  bottom.style.bottom = `${17 - gap - 7}px`;
+}
+
+function setWeapon(weaponName) {
+  currentWeapon = weaponName;
+  if (weaponName === "knife") {
+    statusLabel.textContent = "KNIFE";
+  } else {
+    statusLabel.textContent = `${enemies.length} HOSTILES`;
+  }
+  weapon.visible = weaponName === "rifle";
+  updateHud();
+}
+
+function throwSmoke() {
+  if (!playing || smokeCount <= 0) return;
+  smokeCount--;
+  statusLabel.textContent = `SMOKE ${smokeCount}`;
+  const forward = new THREE.Vector3(-Math.sin(yaw), 0, -Math.cos(yaw));
+  const position = camera.position.clone().add(forward.multiplyScalar(8));
+  position.y = 1.8;
+  const smoke = new THREE.Mesh(
+    new THREE.SphereGeometry(2.8, 24, 16),
+    new THREE.MeshBasicMaterial({ color: 0xaeb3a5, transparent: true, opacity: 0.72, depthWrite: false })
+  );
+  smoke.position.copy(position);
+  scene.add(smoke);
+  setTimeout(() => {
+    smoke.material.opacity = 0.35;
+  }, 7000);
+  setTimeout(() => {
+    scene.remove(smoke);
+    smoke.geometry.dispose();
+    smoke.material.dispose();
+  }, 12000);
+}
+
+function addKillFeed(isHeadshot) {
+  const entry = document.createElement("div");
+  entry.className = "kill-entry";
+  entry.innerHTML = `<b>PLAYER</b> ${isHeadshot ? "✦ HEADSHOT" : "RIFLE"} <span>HOSTILE</span>`;
+  killFeed.prepend(entry);
+  while (killFeed.children.length > 5) killFeed.lastElementChild.remove();
+  setTimeout(() => entry.remove(), 4200);
+}
+
+function showDamageIndicator(enemy) {
+  const delta = enemy.position.clone().sub(camera.position);
+  const forward = new THREE.Vector3(-Math.sin(yaw), 0, -Math.cos(yaw));
+  const dot = forward.dot(delta.clone().normalize());
+  damageIndicator.classList.add("hit");
+  if (dot < -0.25) damageIndicator.style.transform = "rotate(180deg)";
+  else damageIndicator.style.transform = "none";
+  setTimeout(() => damageIndicator.classList.remove("hit"), 220);
+}
+
+function updateRadar() {
+  if (!radarCanvas) return;
+  const ctx = radarCanvas.getContext("2d");
+  ctx.clearRect(0, 0, 180, 180);
+  ctx.fillStyle = "rgba(60, 66, 58, 0.42)";
+  ctx.beginPath();
+  ctx.arc(90, 90, 84, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = "rgba(216, 212, 189, 0.3)";
+  ctx.beginPath();
+  ctx.moveTo(90, 6); ctx.lineTo(90, 174);
+  ctx.moveTo(6, 90); ctx.lineTo(174, 90);
+  ctx.stroke();
+
+  ctx.save();
+  ctx.translate(90, 90);
+  ctx.rotate(-yaw);
+  ctx.fillStyle = "#eef0e7";
+  ctx.beginPath();
+  ctx.moveTo(0, -7); ctx.lineTo(5, 5); ctx.lineTo(-5, 5); ctx.closePath();
+  ctx.fill();
+  for (const enemy of enemies) {
+    const dx = THREE.MathUtils.clamp((enemy.position.x - camera.position.x) * 3.2, -75, 75);
+    const dz = THREE.MathUtils.clamp((enemy.position.z - camera.position.z) * 3.2, -75, 75);
+    ctx.fillStyle = "#d56b5e";
+    ctx.beginPath();
+    ctx.arc(dx, dz, 3.5, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
 function tone(frequency, duration, volume = 0.04, type = "square") {
   if (!audioContext) return;
   const osc = audioContext.createOscillator();
@@ -552,6 +664,35 @@ function reload() {
 
 function shoot() {
   if (!playing || reloading) return;
+  if (currentWeapon === "knife") {
+    const now = performance.now();
+    if (now - lastShot < 420) return;
+    lastShot = now;
+    tone(210, 0.08, 0.04, "triangle");
+    const knifeTargets = [];
+    for (const enemy of enemies) enemy.traverse((child) => {
+      if (child.isMesh) knifeTargets.push(child);
+    });
+    const raycaster = new THREE.Raycaster();
+    raycaster.setFromCamera(new THREE.Vector2(0, 0), camera);
+    raycaster.far = 2.2;
+    const hit = raycaster.intersectObjects(knifeTargets, false)[0];
+    if (hit?.object.userData.enemy) {
+      const enemy = hit.object.userData.enemy;
+      enemy.userData.health -= 100;
+      if (enemy.userData.health <= 0) {
+        score += 300;
+        scene.remove(enemy);
+        enemies.splice(enemies.indexOf(enemy), 1);
+        addKillFeed(false);
+        if (enemies.length === 0) clearRespawnAt = performance.now() + CLEAR_RESPAWN_DELAY;
+      }
+      updateHud();
+    }
+    weapon.position.z += 0.16;
+    setTimeout(() => weapon.position.z -= 0.16, 90);
+    return;
+  }
   const now = performance.now();
   if (now - lastShot < 110) return;
   if (ammo <= 0) {
@@ -561,13 +702,18 @@ function shoot() {
 
   lastShot = now;
   ammo--;
+  spread = Math.min(6.5, spread + 1.25);
+  updateCrosshair();
   updateHud();
   tone(85, 0.07, 0.09, "sawtooth");
   weapon.position.z += 0.09;
   setTimeout(() => weapon.position.z -= 0.09, 55);
 
   const raycaster = new THREE.Raycaster();
-  raycaster.setFromCamera(new THREE.Vector2(0, 0), camera);
+  const spreadAngle = spread * 0.0028;
+  const spreadX = THREE.MathUtils.randFloatSpread(spreadAngle);
+  const spreadY = THREE.MathUtils.randFloatSpread(spreadAngle);
+  raycaster.setFromCamera(new THREE.Vector2(spreadX, spreadY), camera);
   const targets = [];
   for (const enemy of enemies) enemy.traverse((child) => {
     if (child.isMesh) targets.push(child);
@@ -587,6 +733,7 @@ function shoot() {
       score += isHeadshot ? 650 : 500;
       scene.remove(enemy);
       enemies.splice(enemies.indexOf(enemy), 1);
+      addKillFeed(isHeadshot);
       if (enemies.length === 0) {
         clearRespawnAt = performance.now() + CLEAR_RESPAWN_DELAY;
         statusLabel.textContent = "CLEAR // NEW WAVE 5";
@@ -644,10 +791,20 @@ function movePlayer(delta) {
   if (keys.KeyS) movement.sub(forward);
   if (keys.KeyD) movement.add(right);
   if (keys.KeyA) movement.sub(right);
-  if (movement.lengthSq() === 0) return;
+  if (movement.lengthSq() === 0) {
+    spread = Math.max(0, spread - 5.5 * delta);
+    previousMovement.multiplyScalar(0.82);
+    updateCrosshair();
+    return;
+  }
 
   movement.normalize();
-  const speed = keys.ShiftLeft ? 8.2 : 5.2;
+  const directionChanged = previousMovement.lengthSq() > 0 &&
+    movement.dot(previousMovement.normalize()) < -0.15;
+  const speed = currentWeapon === "knife" ? 7.4 : keys.ShiftLeft ? 3.2 : 5.2;
+  spread = directionChanged ? Math.max(0, spread - 7 * delta) : Math.min(6.5, spread + 7.5 * delta);
+  previousMovement.copy(movement);
+  updateCrosshair();
   const nextX = camera.position.x + movement.x * speed * delta;
   const nextZ = camera.position.z + movement.z * speed * delta;
   if (!circleHits(nextX, camera.position.z)) camera.position.x = THREE.MathUtils.clamp(nextX, -23.5, 23.5);
@@ -741,15 +898,16 @@ function updateEnemies(delta) {
     const blocked = playerLine.intersectObjects([...obstacles, ...sceneCollisionMeshes], false).length > 0;
     if (!blocked && distance < 22 && now >= enemy.userData.nextShotAt) {
       enemy.userData.nextShotAt = now + THREE.MathUtils.randInt(900, 1700);
-      if (Math.random() < 0.72) damagePlayer(5 + Math.floor(Math.random() * 5));
+      if (Math.random() < 0.72) damagePlayer(5 + Math.floor(Math.random() * 5), enemy);
       tone(70, 0.08, 0.025);
     }
   }
 }
 
-function damagePlayer(amount) {
+function damagePlayer(amount, enemy = null) {
   if (!playing) return;
   health -= amount;
+  if (enemy) showDamageIndicator(enemy);
   if (health <= 0) endGame(false);
   updateHud();
   document.body.animate(
@@ -762,9 +920,13 @@ function endGame(won) {
   playing = false;
   document.exitPointerLock?.();
   document.body.classList.remove("playing");
-  document.getElementById("end-eyebrow").textContent = won ? "MISSION STATUS // COMPLETE" : "MISSION STATUS // FAILED";
-  document.getElementById("end-title").textContent = won ? "任務完成" : "行動失敗";
-  document.getElementById("end-score").textContent = `SCORE ${String(score).padStart(6, "0")}`;
+  const survived = survivalStartedAt ? Math.floor((performance.now() - survivalStartedAt) / 1000) : 0;
+  const minutes = String(Math.floor(survived / 60)).padStart(2, "0");
+  const seconds = String(survived % 60).padStart(2, "0");
+  document.getElementById("end-eyebrow").textContent = "MISSION STATUS // ELIMINATED";
+  document.getElementById("end-title").textContent = "陣亡";
+  document.getElementById("end-score").textContent =
+    `存活 ${minutes}:${seconds} // SCORE ${String(score).padStart(6, "0")}`;
   endScreen.classList.remove("hidden");
 }
 
@@ -779,6 +941,13 @@ function resetGame() {
   reloading = false;
   nextEnemyWaveAt = 0;
   clearRespawnAt = 0;
+  survivalStartedAt = performance.now();
+  spread = 0;
+  previousMovement.set(0, 0, 0);
+  currentWeapon = "rifle";
+  smokeCount = 3;
+  weapon.visible = true;
+  killFeed.replaceChildren();
   camera.position.set(0, 1.7, 17);
   yaw = 0;
   pitch = 0;
@@ -796,7 +965,7 @@ function startGame() {
   playing = true;
   document.body.classList.add("playing");
   audioContext ||= new (window.AudioContext || window.webkitAudioContext)();
-  renderer.domElement.requestPointerLock();
+  setTimeout(() => renderer.domElement.requestPointerLock(), 60);
 }
 
 startButton.addEventListener("click", startGame);
@@ -828,6 +997,9 @@ document.addEventListener("mousedown", (event) => {
 document.addEventListener("keydown", (event) => {
   keys[event.code] = true;
   if (event.code === "KeyR") reload();
+  if (event.code === "Digit1") setWeapon("rifle");
+  if (event.code === "Digit3") setWeapon("knife");
+  if (event.code === "KeyG") throwSmoke();
 });
 document.addEventListener("keyup", (event) => { keys[event.code] = false; });
 
@@ -843,6 +1015,10 @@ function animate() {
   const delta = Math.min(clock.getDelta(), 0.05);
   if (playing) {
     const now = performance.now();
+    const elapsedSeconds = Math.floor((now - survivalStartedAt) / 1000);
+    survivalLabel.textContent =
+      `${String(Math.floor(elapsedSeconds / 60)).padStart(2, "0")}:${String(elapsedSeconds % 60).padStart(2, "0")}`;
+    updateRadar();
     if (clearRespawnAt > 0) {
       const remainingSeconds = Math.ceil((clearRespawnAt - now) / 1000);
       if (remainingSeconds > 0) {

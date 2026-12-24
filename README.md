@@ -16,7 +16,10 @@
 - Mouse：瞄準
 - Left Mouse：射擊
 - R：裝填
-- Shift：衝刺
+- Shift：靜步
+- 1：步槍
+- 3：小刀
+- G：投擲煙霧彈
 - Esc：釋放滑鼠
 
 ## Run
