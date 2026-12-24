@@ -47,6 +47,16 @@ const keys = {};
 let floor = null;
 const ENEMY_WAVE_INTERVAL = 30_000;
 const ENEMIES_PER_WAVE = 6;
+const CLEAR_RESPAWN_DELAY = 5_000;
+const ROAD_SPAWN_POINTS = [
+  [-20, -20], [-14, -20], [-7, -20], [0, -20], [7, -20], [14, -20], [20, -20],
+  [-20, -13], [-10, -13], [0, -13], [10, -13], [20, -13],
+  [-20,  -7], [-13,  -7], [-7,  -7], [7,  -7], [13,  -7], [20,  -7],
+  [-20,   0], [-13,   0], [13,   0], [20,   0],
+  [-20,   7], [-13,   7], [-7,   7], [7,   7], [13,   7], [20,   7],
+  [-20,  13], [-10,  13], [0,  13], [10,  13], [20,  13],
+  [-20,  20], [-14,  20], [-7,  20], [0,  20], [7,  20], [14,  20], [20,  20],
+];
 let yaw = 0;
 let pitch = 0;
 let health = 100;
@@ -58,6 +68,7 @@ let reloading = false;
 let lastShot = 0;
 let lastEnemyShot = 0;
 let nextEnemyWaveAt = 0;
+let clearRespawnAt = 0;
 let audioContext = null;
 
 const mat = {
@@ -348,14 +359,15 @@ function createEnemy(x, z) {
 }
 
 function spawnEnemies() {
-  const positions = [
-    [-18, -18], [-13, -20], [-20, -10],
-    [18, 18], [13, 20], [20, 10],
-    [-4, 12], [4, -12],
+  const startingPositions = [
+    [-20, -20], [-7, -20], [7, -20], [20, -20],
+    [-20,   0], [20,   0],
+    [-20,  20], [-7,  20], [7,  20], [20,  20],
   ];
-  for (const [x, z] of positions) {
-    if (circleHits(x, z, 0.8) || pointInsideSceneModel(x, z, 0.8)) continue;
-    createEnemy(x, z);
+  for (const [x, z] of startingPositions) {
+    if (!circleHits(x, z, 0.8) && !pointInsideSceneModel(x, z, 0.8)) {
+      createEnemy(x, z);
+    }
   }
 }
 
@@ -363,9 +375,10 @@ function findRandomSpawnPosition() {
   let fallback = null;
   let bestScore = -Infinity;
 
-  for (let attempt = 0; attempt < 250; attempt++) {
-    const x = THREE.MathUtils.randFloat(-22, 22);
-    const z = THREE.MathUtils.randFloat(-22, 22);
+  const shuffledPoints = [...ROAD_SPAWN_POINTS].sort(() => Math.random() - 0.5);
+  for (const [pointX, pointZ] of shuffledPoints) {
+    const x = THREE.MathUtils.clamp(pointX + THREE.MathUtils.randFloat(-1.2, 1.2), -22, 22);
+    const z = THREE.MathUtils.clamp(pointZ + THREE.MathUtils.randFloat(-1.2, 1.2), -22, 22);
     if (circleHits(x, z, 0.8) || pointInsideSceneModel(x, z, 0.8)) continue;
 
     const playerDistance = Math.hypot(x - camera.position.x, z - camera.position.z);
@@ -373,13 +386,40 @@ function findRandomSpawnPosition() {
       (minimum, enemy) => Math.min(minimum, Math.hypot(x - enemy.position.x, z - enemy.position.z)),
       Infinity
     );
-    const spawnQuality = Math.min(playerDistance / 12, enemyDistance / 2.5);
+    const spawnQuality = Math.min(playerDistance / 12, enemyDistance / 4.5);
 
     if (spawnQuality > bestScore) {
       fallback = new THREE.Vector2(x, z);
       bestScore = spawnQuality;
     }
-    if (playerDistance >= 12 && enemyDistance >= 2.5) return new THREE.Vector2(x, z);
+    if (playerDistance >= 12 && enemyDistance >= 4.5) return new THREE.Vector2(x, z);
+  }
+
+  for (let attempt = 0; attempt < 250; attempt++) {
+    const verticalRoad = Math.random() < 0.5;
+    const verticalLanes = [-20, -13, 0, 13, 20];
+    const horizontalLanes = [-20, -13, 0, 13, 20];
+    const x = verticalRoad
+      ? verticalLanes[Math.floor(Math.random() * verticalLanes.length)] + THREE.MathUtils.randFloat(-1.2, 1.2)
+      : THREE.MathUtils.randFloat(-22, 22);
+    const z = verticalRoad
+      ? THREE.MathUtils.randFloat(-22, 22)
+      : horizontalLanes[Math.floor(Math.random() * horizontalLanes.length)] + THREE.MathUtils.randFloat(-1.2, 1.2);
+
+    if (circleHits(x, z, 0.8) || pointInsideSceneModel(x, z, 0.8)) continue;
+
+    const playerDistance = Math.hypot(x - camera.position.x, z - camera.position.z);
+    const enemyDistance = enemies.reduce(
+      (minimum, enemy) => Math.min(minimum, Math.hypot(x - enemy.position.x, z - enemy.position.z)),
+      Infinity
+    );
+    const spawnQuality = Math.min(playerDistance / 12, enemyDistance / 4.5);
+
+    if (spawnQuality > bestScore) {
+      fallback = new THREE.Vector2(x, z);
+      bestScore = spawnQuality;
+    }
+    if (playerDistance >= 12 && enemyDistance >= 4.5) return new THREE.Vector2(x, z);
   }
 
   return fallback;
@@ -528,7 +568,12 @@ function shoot() {
       score += isHeadshot ? 650 : 500;
       scene.remove(enemy);
       enemies.splice(enemies.indexOf(enemy), 1);
-      statusLabel.textContent = `${enemies.length} HOSTILES`;
+      if (enemies.length === 0) {
+        clearRespawnAt = performance.now() + CLEAR_RESPAWN_DELAY;
+        statusLabel.textContent = "CLEAR // NEW WAVE 5";
+      } else {
+        statusLabel.textContent = `${enemies.length} HOSTILES`;
+      }
     }
   } else {
     const allHits = raycaster.intersectObjects([...obstacles, ...sceneCollisionMeshes, floor], false);
@@ -714,6 +759,7 @@ function resetGame() {
   score = 0;
   reloading = false;
   nextEnemyWaveAt = 0;
+  clearRespawnAt = 0;
   camera.position.set(0, 1.7, 17);
   yaw = 0;
   pitch = 0;
@@ -778,7 +824,16 @@ function animate() {
   const delta = Math.min(clock.getDelta(), 0.05);
   if (playing) {
     const now = performance.now();
-    if (now >= nextEnemyWaveAt) {
+    if (clearRespawnAt > 0) {
+      const remainingSeconds = Math.ceil((clearRespawnAt - now) / 1000);
+      if (remainingSeconds > 0) {
+        statusLabel.textContent = `CLEAR // NEW WAVE ${remainingSeconds}`;
+      } else {
+        clearRespawnAt = 0;
+        spawnReinforcements(ENEMIES_PER_WAVE);
+        nextEnemyWaveAt = now + ENEMY_WAVE_INTERVAL;
+      }
+    } else if (now >= nextEnemyWaveAt) {
       spawnReinforcements(ENEMIES_PER_WAVE);
       nextEnemyWaveAt = now + ENEMY_WAVE_INTERVAL;
     }
