@@ -15,6 +15,8 @@ const survivalLabel = document.getElementById("survival-time");
 const killFeed = document.getElementById("kill-feed");
 const radarCanvas = document.getElementById("radar-canvas");
 const damageIndicator = document.getElementById("damage-indicator");
+const sensitivitySlider = document.getElementById("sensitivity-slider");
+const sensitivityValue = document.getElementById("sensitivity-value");
 
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0xb1b5a8);
@@ -54,6 +56,7 @@ const FIRST_ENEMY_WAVE_DELAY = 5_000;
 const ENEMIES_PER_WAVE = 6;
 const CLEAR_RESPAWN_DELAY = 5_000;
 const MIN_SPAWN_DISTANCE_FROM_PLAYER = 18;
+const MIN_SPAWN_DISTANCE_BETWEEN_ENEMIES = 8;
 const ROAD_SPAWN_POINTS = [
   [-20, -20], [-14, -20], [-7, -20], [0, -20], [7, -20], [14, -20], [20, -20],
   [-20, -13], [-10, -13], [0, -13], [10, -13], [20, -13],
@@ -81,6 +84,7 @@ let previousMovement = new THREE.Vector3();
 let currentWeapon = "rifle";
 let smokeCount = 3;
 let audioContext = null;
+let mouseSensitivity = 1;
 
 const mat = {
   concrete: new THREE.MeshStandardMaterial({ color: 0x777b72, roughness: 0.92 }),
@@ -384,13 +388,18 @@ function createEnemy(x, z) {
 
 function spawnEnemies() {
   const startingPositions = [
-    [-20, -20], [-7, -20], [7, -20], [20, -20],
-    [-20,   0], [20,   0],
-    [-20,  20], [-7,  20], [7,  20], [20,  20],
+    [-22, -22], [-8, -22], [8, -22], [22, -22],
+    [-22,   8], [22,   8],
+    [-22,  22], [-8,  22], [8,  22], [22,  22],
   ];
   for (const [x, z] of startingPositions) {
     const playerDistance = Math.hypot(x - camera.position.x, z - camera.position.z);
     if (playerDistance < MIN_SPAWN_DISTANCE_FROM_PLAYER) continue;
+    const enemyDistance = enemies.reduce(
+      (minimum, enemy) => Math.min(minimum, Math.hypot(x - enemy.position.x, z - enemy.position.z)),
+      Infinity
+    );
+    if (enemyDistance < MIN_SPAWN_DISTANCE_BETWEEN_ENEMIES) continue;
     if (!circleHits(x, z, 0.8) && !pointInsideSceneModel(x, z, 0.8)) {
       createEnemy(x, z);
     }
@@ -413,13 +422,13 @@ function findRandomSpawnPosition() {
       (minimum, enemy) => Math.min(minimum, Math.hypot(x - enemy.position.x, z - enemy.position.z)),
       Infinity
     );
-    const spawnQuality = Math.min(playerDistance / MIN_SPAWN_DISTANCE_FROM_PLAYER, enemyDistance / 4.5);
+    const spawnQuality = Math.min(playerDistance / MIN_SPAWN_DISTANCE_FROM_PLAYER, enemyDistance / MIN_SPAWN_DISTANCE_BETWEEN_ENEMIES);
 
     if (spawnQuality > bestScore) {
       fallback = new THREE.Vector2(x, z);
       bestScore = spawnQuality;
     }
-    if (enemyDistance >= 4.5) return new THREE.Vector2(x, z);
+    if (enemyDistance >= MIN_SPAWN_DISTANCE_BETWEEN_ENEMIES) return new THREE.Vector2(x, z);
   }
 
   for (let attempt = 0; attempt < 250; attempt++) {
@@ -441,13 +450,13 @@ function findRandomSpawnPosition() {
       (minimum, enemy) => Math.min(minimum, Math.hypot(x - enemy.position.x, z - enemy.position.z)),
       Infinity
     );
-    const spawnQuality = Math.min(playerDistance / MIN_SPAWN_DISTANCE_FROM_PLAYER, enemyDistance / 4.5);
+    const spawnQuality = Math.min(playerDistance / MIN_SPAWN_DISTANCE_FROM_PLAYER, enemyDistance / MIN_SPAWN_DISTANCE_BETWEEN_ENEMIES);
 
     if (spawnQuality > bestScore) {
       fallback = new THREE.Vector2(x, z);
       bestScore = spawnQuality;
     }
-    if (enemyDistance >= 4.5) return new THREE.Vector2(x, z);
+    if (enemyDistance >= MIN_SPAWN_DISTANCE_BETWEEN_ENEMIES) return new THREE.Vector2(x, z);
   }
 
   return fallback;
@@ -851,8 +860,8 @@ function updateEnemies(delta) {
       const offset = enemy.position.clone().sub(other.position);
       offset.y = 0;
       const gap = offset.length();
-      if (gap > 0 && gap < 2.4) {
-        separation.add(offset.normalize().multiplyScalar((2.4 - gap) / 2.4));
+      if (gap > 0 && gap < 5.5) {
+        separation.add(offset.normalize().multiplyScalar((5.5 - gap) / 5.5));
       }
     }
 
@@ -968,6 +977,18 @@ function startGame() {
   setTimeout(() => renderer.domElement.requestPointerLock(), 60);
 }
 
+const savedSensitivity = Number.parseInt(localStorage.getItem("ironRangeSensitivity") || "100", 10);
+mouseSensitivity = THREE.MathUtils.clamp(savedSensitivity, 20, 300) / 100;
+sensitivitySlider.value = String(Math.round(mouseSensitivity * 100));
+sensitivityValue.textContent = `${Math.round(mouseSensitivity * 100)}%`;
+
+sensitivitySlider.addEventListener("input", () => {
+  const percent = Number.parseInt(sensitivitySlider.value, 10);
+  mouseSensitivity = percent / 100;
+  sensitivityValue.textContent = `${percent}%`;
+  localStorage.setItem("ironRangeSensitivity", String(percent));
+});
+
 startButton.addEventListener("click", startGame);
 restartButton.addEventListener("click", startGame);
 
@@ -985,8 +1006,8 @@ renderer.domElement.addEventListener("click", () => {
 
 document.addEventListener("mousemove", (event) => {
   if (document.pointerLockElement !== renderer.domElement) return;
-  yaw -= event.movementX * 0.0022;
-  pitch -= event.movementY * 0.0022;
+  yaw -= event.movementX * 0.0022 * mouseSensitivity;
+  pitch -= event.movementY * 0.0022 * mouseSensitivity;
   pitch = THREE.MathUtils.clamp(pitch, -1.45, 1.45);
   camera.rotation.set(pitch, yaw, 0, "YXZ");
 });

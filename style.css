@@ -195,6 +195,25 @@ canvas { display: block; }
 .mission-card h1 span { color: #777d70; }
 .brief { margin: 22px 0 28px; color: #c1c4b7; letter-spacing: 1px; }
 
+.sensitivity-setting {
+  display: grid;
+  gap: 8px;
+  margin: -10px 0 22px;
+  color: #c1c4b7;
+  font-size: 12px;
+  letter-spacing: 1px;
+}
+.sensitivity-setting label {
+  display: flex;
+  justify-content: space-between;
+}
+.sensitivity-setting strong { color: #ece9d1; }
+.sensitivity-setting input {
+  width: 100%;
+  accent-color: #c4c1aa;
+  cursor: pointer;
+}
+
 button {
   min-width: 180px;
   border: 1px solid #aead98;
